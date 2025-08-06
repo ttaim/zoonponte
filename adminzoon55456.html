@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>لوحة تحكم المدير</title>
+  <style>
+    body { font-family: 'Segoe UI', sans-serif; margin: 20px; background: #f0f0f0; }
+    h1 { text-align: center; }
+    .form { background: #fff; padding: 20px; border-radius: 10px; max-width: 500px; margin: auto; box-shadow: 0 0 10px #ccc; }
+    input, textarea, select, button { width: 100%; padding: 10px; margin: 8px 0; border: 1px solid #ccc; border-radius: 8px; }
+    .products { max-width: 700px; margin: 30px auto; }
+    .product { background: #fff; border-radius: 10px; margin-bottom: 15px; padding: 15px; box-shadow: 0 0 8px rgba(0,0,0,0.1); display: flex; align-items: center; justify-content: space-between; }
+    .product img { height: 80px; border-radius: 8px; margin-left: 10px; object-fit: cover; width: 100px; }
+    .product-info { flex-grow: 1; }
+    .delete-btn, .edit-btn { background: #ff4d4d; color: white; border: none; padding: 5px 10px; border-radius: 8px; cursor: pointer; margin-left: 5px; }
+    .edit-btn { background: #007bff; }
+    .db-actions { text-align: center; margin: 20px 0; }
+    .db-actions button { width: auto; margin: 0 10px; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/sql-wasm.js"></script>
+</head>
+<body>
+  <h1>إدارة المنتجات</h1>
+  
+  <div class="form">
+    <input type="text" id="name" placeholder="اسم المنتج" required />
+    <input type="number" id="price" placeholder="السعر" required min="0" />
+    <input type="text" id="imageLink" placeholder="رابط الصورة (اختياري)" />
+    <input type="file" id="imageFile" accept="image/*" />
+    <textarea id="info" placeholder="معلومات المنتج" required></textarea>
+    <select id="availability">
+      <option value="متوفر">متوفر</option>
+      <option value="غير متوفر">غير متوفر / نفد الكمية</option>
+    </select>
+    <button onclick="addOrUpdateProduct()">حفظ المنتج</button>
+  </div>
+  <div class="db-actions">
+    <button onclick="exportDatabase()">تصدير قاعدة البيانات</button>
+    <button onclick="document.getElementById('importFile').click()">استيراد قاعدة البيانات</button>
+    <input type="file" id="importFile" accept=".db" style="display: none;" onchange="importDatabase(this.files[0])" />
+  </div>
+  <div class="products" id="productList"></div>
+  <script>
+    async function renderProducts() {
+    try {
+        const response = await fetch('/api/products');
+        const products = await response.json();
+        
+        const container = document.getElementById('productList');
+        container.innerHTML = products.map(product => `
+            <div class="product">
+                <img src="${product.image || 'placeholder.jpg'}" alt="${product.name}" />
+                <div class="product-info">
+                    <strong>${product.name}</strong>
+                    <p>السعر: ${product.price} ريال</p>
+                    <p>${product.info}</p>
+                    <p style="color:${product.availability === 'متوفر' ? 'green' : 'red'}">
+                        ${product.availability}
+                    </p>
+                </div>
+                <div>
+                    <button class="edit-btn" onclick="editProduct(${product.id})">تعديل</button>
+                    <button class="delete-btn" onclick="deleteProduct(${product.id})">حذف</button>
+                </div>
+            </div>
+        `).join('');
+    } catch (error) {
+        console.error('حدث خطأ في جلب المنتجات:', error);
+    }
+}
+
+async function addOrUpdateProduct() {
+    const name = document.getElementById('name').value;
+    const price = parseFloat(document.getElementById('price').value);
+    const info = document.getElementById('info').value;
+    const availability = document.getElementById('availability').value;
+    
+    const product = { name, price, info, availability };
+    
+    if (editId) {
+        await fetch(`/api/products/${editId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(product)
+        });
+        editId = null;
+    } else {
+        await fetch('/api/products', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(product)
+        });
+    }
+    
+    await renderProducts();
+    resetForm();
+}
+
+async function deleteProduct(id) {
+    if (confirm('تأكيد الحذف؟')) {
+        await fetch(`/api/products/${id}`, { method: 'DELETE' });
+        await renderProducts();
+    }
+}
+
+// ... (باقي الدوال)
+    let db;
+    let editId = null;
+    // دالة لقراءة الملف كـ data URL
+    function readFileAsDataURL(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+    // تهيئة قاعدة البيانات
+    async function initDB() {
+      const SQL = await initSqlJs({
+        locateFile: file => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${file}`
+      });
+      // تحميل قاعدة البيانات من localStorage إن وجدت
+      const dbData = localStorage.getItem('productsDB');
+      if (dbData) {
+        db = new SQL.Database(new Uint8Array(JSON.parse(dbData)));
+      } else {
+        db = new SQL.Database();
+        db.run(`
+          CREATE TABLE products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            price REAL NOT NULL,
+            image TEXT,
+            info TEXT,
+            availability TEXT DEFAULT 'متوفر'
+          )
+        `);
+      }
+      renderProducts();
+    }
+    // حفظ قاعدة البيانات في localStorage
+    function saveToLocalStorage() {
+      const data = db.export();
+      localStorage.setItem('productsDB', JSON.stringify(Array.from(data)));
+      localStorage.setItem('dbUpdated', Date.now()); // إرسال إشارة التحديث
+    }
+    // دالة للحصول على منتج بواسطة id
+    function getProductById(id) {
+      const stmt = db.prepare("SELECT * FROM products WHERE id = ?");
+      try {
+        stmt.bind([id]);
+        if (stmt.step()) {
+          return stmt.getAsObject();
+        }
+        return null;
+      } finally {
+        stmt.free();
+      }
+    }
+    // إضافة/تعديل منتج
+    async function addOrUpdateProduct() {
+      const name = document.getElementById('name').value;
+      const price = parseFloat(document.getElementById('price').value);
+      const info = document.getElementById('info').value;
+      const availability = document.getElementById('availability').value;
+      let image = document.getElementById('imageLink').value; // الرابط النصي
+      const fileInput = document.getElementById('imageFile');
+      if (fileInput.files.length > 0) {
+        // إذا كان هناك ملف مرفوع، نستخدمه
+        const file = fileInput.files[0];
+        image = await readFileAsDataURL(file);
+        fileInput.value = ''; // مسح حقل الملف
+      } else if (editId && image === '') {
+        // إذا كنا في وضع التعديل ولم يتم إدخال رابط ولم يتم رفع ملف، نستخدم الصورة القديمة
+        const oldProduct = getProductById(editId);
+        image = oldProduct.image;
+      }
+      const product = { name, price, image, info, availability };
+      if (editId) {
+        db.run(
+          `UPDATE products SET 
+            name=?, price=?, image=?, info=?, availability=? 
+            WHERE id=?`,
+          [product.name, product.price, product.image, product.info, product.availability, editId]
+        );
+        editId = null;
+      } else {
+        db.run(
+          `INSERT INTO products (name, price, image, info, availability)
+           VALUES (?, ?, ?, ?, ?)`,
+          [product.name, product.price, product.image, product.info, product.availability]
+        );
+      }
+      saveToLocalStorage();
+      renderProducts();
+      resetForm();
+    }
+    // عرض المنتجات
+    function renderProducts() {
+      const stmt = db.prepare("SELECT * FROM products");
+      const products = [];
+      while (stmt.step()) products.push(stmt.getAsObject());
+      stmt.free();
+      
+      const container = document.getElementById('productList');
+      container.innerHTML = products.map(product => `
+        <div class="product">
+          <img src="${product.image || 'placeholder.jpg'}" alt="${product.name}" />
+          <div class="product-info">
+            <strong>${product.name}</strong>
+            <p>السعر: ${product.price} ريال</p>
+            <p>${product.info}</p>
+            <p style="color:${product.availability === 'متوفر' ? 'green' : 'red'}">
+              ${product.availability}
+            </p>
+          </div>
+          <div>
+            <button class="edit-btn" onclick="editProduct(${product.id})">تعديل</button>
+            <button class="delete-btn" onclick="deleteProduct(${product.id})">حذف</button>
+          </div>
+        </div>
+      `).join('');
+    }
+    // التعديل
+    function editProduct(id) {
+      const product = getProductById(id);
+      if (!product) return;
+      document.getElementById('name').value = product.name;
+      document.getElementById('price').value = product.price;
+      // إذا كانت الصورة data URL (تبدأ بـ data:image) فلا نعرضها في الحقل النصي لأنها طويلة
+      document.getElementById('imageLink').value = product.image.startsWith('data:image') ? '' : product.image;
+      document.getElementById('info').value = product.info;
+      document.getElementById('availability').value = product.availability;
+      editId = id;
+    }
+    function deleteProduct(id) {
+      if (confirm('تأكيد الحذف؟')) {
+        db.run("DELETE FROM products WHERE id = ?", [id]);
+        saveToLocalStorage();
+        renderProducts();
+      }
+    }
+    // تفريغ النموذج
+    function resetForm() {
+      document.getElementById('name').value = '';
+      document.getElementById('price').value = '';
+      document.getElementById('imageLink').value = '';
+      document.getElementById('imageFile').value = '';
+      document.getElementById('info').value = '';
+      document.getElementById('availability').value = 'متوفر';
+    }
+    // بدء التشغيل
+    window.onload = initDB;
+
+    
+  </script>
+</body>
+</html>
